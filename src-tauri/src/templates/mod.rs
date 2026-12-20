@@ -116,7 +116,7 @@ fn clean_relative(path: &Path) -> Option<String> {
     (!parts.is_empty() && parts.len() <= MAX_TREE_DEPTH).then(|| parts.join("/"))
 }
 
-fn is_link(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -1161,6 +1161,7 @@ fn create_project(
             template_id: info.id.clone(),
             main_file: info.main_file.clone(),
             paper_dirs,
+            import_journal: None,
         },
     )?;
     Ok(CreatedPaper {

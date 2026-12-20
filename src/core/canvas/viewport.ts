@@ -21,6 +21,39 @@ export interface CanvasBounds {
   height: number;
 }
 
+/** Place a library click in the nearest free slot. A chart's anchor is
+ * bottom-left, while a node's anchor is its center. Explicit drops bypass this. */
+export function libraryPosition(doc: ParsedTikzDocument, view: CanvasView, size: CanvasViewport, primitive: string) {
+  const chart = primitive.startsWith('chart_');
+  const [w, h] = chart ? [7.4, 5.8] : primitive === 'prim_container' ? [5.4, 4.8]
+    : primitive === 'prim_cuboid' ? [2, 3.3] : [4, 1.35];
+  const width = size.width / (view.zoom * CM_TO_PX);
+  const height = size.height / (view.zoom * CM_TO_PX);
+  const cx = width / 2 - view.pan.x / CM_TO_PX;
+  const cy = view.pan.y / CM_TO_PX - height / 2;
+  const occupied = [
+    ...doc.nodes.filter((node) => node.subtype !== 'container'),
+    ...doc.charts.map((item) => ({
+      x: item.x + item.width / 2, y: item.y + item.height / 2, width: item.width + 1.6, height: item.height + 1.6,
+    })),
+  ];
+  const anchor = (x: number, y: number) => chart ? { x: x - 2.5, y: y - 2 } : { x, y };
+  for (let r = 0; r <= 8; r++) {
+    for (let row = -r; row <= r; row++) {
+      for (let col = -r; col <= r; col++) {
+        if (Math.max(Math.abs(col), Math.abs(row)) !== r) continue;
+        const dx = col * (w + .35), dy = row * (h + .35);
+        if (Math.abs(dx) + w / 2 > width / 2 || Math.abs(dy) + h / 2 > height / 2) continue;
+        const x = cx + dx, y = cy + dy;
+        if (!occupied.some((n) => Math.abs(x - n.x) < (w + n.width) / 2 + .15 && Math.abs(y - n.y) < (h + n.height) / 2 + .15)) {
+          return anchor(x, y);
+        }
+      }
+    }
+  }
+  return anchor(cx, cy);
+}
+
 export function clampCanvasZoom(zoom: number) {
   return Number.isFinite(zoom) ? Math.max(MIN_CANVAS_ZOOM, Math.min(MAX_CANVAS_ZOOM, zoom)) : 1;
 }

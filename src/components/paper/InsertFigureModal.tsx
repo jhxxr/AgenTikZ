@@ -3,8 +3,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useProjectStore } from '../../store/useProjectStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { buildFigureLaTeXSnippet, type FigureColumnSpan, type FigureInsertMode } from '../../core/paper/paper-templates';
+import { drawingPath, isManuscriptTarget, pairedGraphics } from '../../core/paper/existing-paper';
+import { locateReference, useStudioStore } from '../../store/useStudioStore';
+import { useFigureLinks } from './useFigureLinks';
 import {
-  canInsertGraphic, canvasFigurePath, defaultFigureLabel, defaultFigureSpan, escapeLatexText,
+  canInsertGraphic, defaultFigureLabel, defaultFigureSpan, escapeLatexText,
   hasDrawableFigure, type FigureInsertSource,
 } from '../../core/paper/figure-insertion';
 import './InsertFigureModal.css';
@@ -28,7 +31,8 @@ const FigureInsertionDialog: React.FC = () => {
     assets: s.assets, canvases: s.canvases, activeCanvasFileName: s.activeCanvasFileName,
     activeCanvasName: s.activeCanvasName, paperFiles: s.paperFiles,
     activePaperFilePath: s.activePaperFilePath, lastPaperCursorOffset: s.lastPaperCursorOffset,
-    mainSource: s.paperFileContents['main.tex'] || Object.values(s.paperFileContents).find((text) => /\\documentclass\b/.test(text)) || '',
+    mainSource: s.paperFileContents[s.paperFiles.find((file) => file.category === 'main')?.relativePath ?? 'main.tex'] ||
+      Object.values(s.paperFileContents).find((text) => /\\documentclass\b/.test(text)) || '',
     isInsertingFigure: s.isInsertingFigure, setInsertFigureModalOpen: s.setInsertFigureModalOpen,
     insertFigureIntoPaper: s.insertFigureIntoPaper, ensureAgentikzMacrosSty: s.ensureAgentikzMacrosSty,
     setWorkbenchMode: s.setWorkbenchMode, setPickerOpen: s.setPickerOpen,
@@ -38,27 +42,34 @@ const FigureInsertionDialog: React.FC = () => {
     tikzCode: s.tikzCode, parsedDoc: s.parsedDoc, canvasWidthCm: s.canvasWidthCm,
   })));
   let currentPath = '';
-  try { currentPath = canvasFigurePath(activeCanvasFileName); } catch { /* no current drawing */ }
+  try { currentPath = drawingPath(activeCanvasFileName); } catch { /* no current drawing */ }
+  const linkedTex = /\.tex$/i.test(currentPath);
+  const origin = useStudioStore((s) => s.referenceOrigin);
+  const index = useFigureLinks();
+  const linkedOutput = origin?.source === currentPath ? origin.output : undefined;
+  const canEmbedCurrent = !linkedTex && hasDrawableFigure(tikzCode);
   const graphics = useMemo(() => assets.filter((asset) => canInsertGraphic(asset.relativePath)), [assets]);
   const figures = useMemo(() => {
     const choices = new Map<string, string>();
     for (const canvas of canvases) {
-      try { choices.set(canvasFigurePath(canvas.fileName), canvas.name); } catch { /* invalid legacy entry */ }
+      if (/\.tex$/i.test(canvas.fileName)) continue;
+      try { choices.set(drawingPath(canvas.fileName), canvas.name); } catch { /* invalid legacy entry */ }
     }
     for (const file of paperFiles) {
       if (/\.tikz$/i.test(file.relativePath) && !file.relativePath.startsWith('agentikzfile/')) {
         if (!choices.has(file.relativePath)) choices.set(file.relativePath, file.fileName);
       }
     }
-    if (currentPath && hasDrawableFigure(tikzCode)) choices.set(currentPath, `${activeCanvasName}（当前画布）`);
+    if (currentPath && canEmbedCurrent) choices.set(currentPath, `${activeCanvasName}（当前画布）`);
     return [...choices].map(([path, name]) => ({ path, name }));
-  }, [canvases, paperFiles, currentPath, tikzCode, activeCanvasName]);
-  const texFiles = useMemo(() => paperFiles.filter((file) =>
-    /\.tex$/i.test(file.relativePath) && !file.relativePath.startsWith('agentikzfile/')), [paperFiles]);
-  const initialMode: FigureInsertMode = source?.mode || (hasDrawableFigure(tikzCode) ? 'tikz_package' : 'external_graphic');
+  }, [canvases, paperFiles, currentPath, canEmbedCurrent, activeCanvasName]);
+  const texFiles = useMemo(() => paperFiles.filter(isManuscriptTarget), [paperFiles]);
+  const initialMode: FigureInsertMode = source?.mode || (canEmbedCurrent ? 'tikz_package' : 'external_graphic');
   const initialTikz = source?.mode === 'tikz_package' ? source.relativePath
-    : hasDrawableFigure(tikzCode) ? currentPath : figures.find((figure) => figure.path !== currentPath)?.path || '';
-  const initialGraphic = source?.mode === 'external_graphic' ? source.relativePath : graphics[0]?.relativePath || '';
+    : canEmbedCurrent ? currentPath : figures.find((figure) => figure.path !== currentPath)?.path || '';
+  const initialGraphic = source?.mode === 'external_graphic' ? source.relativePath
+    : (linkedTex ? graphics.find((item) => item.relativePath === linkedOutput) ?? pairedGraphics(currentPath, assets)[0]
+      : graphics[0])?.relativePath || '';
   const initialPath = initialMode === 'tikz_package' ? initialTikz : initialGraphic;
   const description = (selection: FigureInsertSource) => {
     const isCurrent = selection.mode === 'tikz_package' && selection.relativePath === currentPath;
@@ -76,7 +87,7 @@ const FigureInsertionDialog: React.FC = () => {
   const [tikzPath, setTikzPath] = useState(initialTikz);
   const [graphicPath, setGraphicPath] = useState(initialGraphic);
   const [target, setTarget] = useState(texFiles.some((file) => file.relativePath === activePaperFilePath)
-    ? activePaperFilePath : texFiles.find((file) => file.relativePath === 'main.tex')?.relativePath || texFiles[0]?.relativePath || '');
+    ? activePaperFilePath : texFiles.find((file) => file.category === 'main')?.relativePath || texFiles[0]?.relativePath || '');
   const [span, setSpan] = useState<FigureColumnSpan>(defaultFigureSpan(mainSource, initialMode === 'tikz_package' ? canvasWidthCm : 0));
   const [width, setWidth] = useState('0.98');
   const [caption, setCaption] = useState(defaults.caption);
@@ -95,6 +106,15 @@ const FigureInsertionDialog: React.FC = () => {
   const dialog = useRef<HTMLDivElement | null>(null);
   const busy = isSubmitting || isImporting || isInsertingFigure;
   const path = mode === 'tikz_package' ? tikzPath : graphicPath;
+  const uses = index.links.filter((item) => !item.mention &&
+    (mode === 'external_graphic' ? item.output === path : item.source === path && !item.output && item.format === 'TIKZ'));
+  const prior = uses.find((item) => item.path === target) ?? uses[0];
+  const locateOnly = prior && prior.path === target && !allowDuplicate;
+  const locate = () => {
+    if (busy || !prior) return;
+    setInsertFigureModalOpen(false);
+    locateReference(prior);
+  };
   const stillCurrent = () => {
     const live = useProjectStore.getState();
     return live.projectDir === projectDir && live.figureInsertRequestId === requestId && live.isInsertFigureModalOpen;
@@ -202,6 +222,10 @@ const FigureInsertionDialog: React.FC = () => {
               <span className="ifm-hint">直接引用项目内 PDF / PNG / JPEG，不保存或改动绘图画布。SVG / WebP 请先转换。</span>
             </>}
           </div>
+          {prior && <div className="ifm-linked">
+            <span>已在 {prior.path} 第 {prior.line} 行引用{uses.length > 1 && `，共 ${uses.length} 处`}。{locateOnly && '默认只定位，不重复插入。'}</span>
+            <button type="button" onClick={locate}>查看引用 →</button>
+          </div>}
           <div className="ifm-grid">
             <label className="ifm-field"><span className="ifm-label">目标章节</span>
               <select className="ifm-select" aria-label="目标论文章节" value={target} onChange={(event) => setTarget(event.target.value)}>
@@ -266,9 +290,10 @@ const FigureInsertionDialog: React.FC = () => {
         </fieldset>
         <div className="ifm-footer">
           <button type="button" className="ifm-btn secondary" disabled={busy} onClick={close}>关闭</button>
-          <button type="button" className="ifm-btn secondary" disabled={busy || Boolean(validation)} onClick={() => void insert(false)}>仅插入</button>
-          <button type="button" className="ifm-btn primary" disabled={busy || Boolean(validation)} onClick={() => void insert(true)}>
-            {busy ? '处理中…' : '插入并查看论文'}
+          {!locateOnly && <button type="button" className="ifm-btn secondary" disabled={busy || Boolean(validation)} onClick={() => void insert(false)}>仅插入</button>}
+          <button type="button" className="ifm-btn primary" disabled={busy || (!locateOnly && Boolean(validation))}
+            onClick={() => locateOnly ? locate() : void insert(true)}>
+            {busy ? '处理中…' : locateOnly ? '定位已有配图' : '插入并查看论文'}
           </button>
         </div>
       </div>

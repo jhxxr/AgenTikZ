@@ -92,7 +92,7 @@ export const usePaperBuildStore = create<PaperBuildState>((set, get) => ({
 
 // Invalidate even an A -> B -> A project switch; old build results must never reappear.
 useProjectStore.subscribe((state, previous) => {
-  if (state.projectDir !== previous.projectDir) {
+  if (state.projectDir !== previous.projectDir || state.importedPaper !== previous.importedPaper) {
     usePaperBuildStore.setState({
       projectId: state.projectDir, status: 'idle', buildId: ++nextBuildId, compiledRevision: -1, result: null,
     });

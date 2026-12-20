@@ -14,6 +14,7 @@ export interface PaperPdfPreviewHandle {
 interface Props {
   projectDir: string;
   pdfPath: string;
+  position: { page: number; zoom: number; progress: number };
   onReadyChange: (ready: boolean) => void;
   onReverseSync: (point: PdfPoint) => void;
 }
@@ -86,15 +87,16 @@ const PdfPage: React.FC<{
   );
 };
 
-export const PaperPdfPreview = forwardRef<PaperPdfPreviewHandle, Props>(({ projectDir, pdfPath, onReadyChange, onReverseSync }, ref) => {
+export const PaperPdfPreview = forwardRef<PaperPdfPreviewHandle, Props>(({ projectDir, pdfPath, position, onReadyChange, onReverseSync }, ref) => {
   const scroll = useRef<HTMLDivElement | null>(null);
   const geometries = useRef(new Map<number, PageGeometry>());
   const lastPoint = useRef<PdfPoint | null>(null);
   const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState('');
   const [availableWidth, setAvailableWidth] = useState(400);
-  const [zoom, setZoom] = useState(1);
-  const [currentPage, setCurrentPage] = useState(1);
+  const [zoom, setZoom] = useState(position.zoom);
+  const [currentPage, setCurrentPage] = useState(position.page);
+  const [pageInput, setPageInput] = useState<string | null>(null);
   const [target, setTarget] = useState<(PdfLocation & { token: number }) | null>(null);
   const onGeometry = useCallback((number: number, geometry: PageGeometry) => geometries.current.set(number, geometry), []);
 
@@ -122,10 +124,33 @@ export const PaperPdfPreview = forwardRef<PaperPdfPreviewHandle, Props>(({ proje
 
   useEffect(() => {
     if (!scroll.current) return;
-    const observer = new ResizeObserver(([entry]) => setAvailableWidth(Math.max(120, entry.contentRect.width - 36)));
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width) setAvailableWidth(Math.max(120, entry.contentRect.width));
+    });
     observer.observe(scroll.current);
     return () => observer.disconnect();
   }, []);
+
+  const goTo = useCallback((number: number, progress = 0) => {
+    const host = scroll.current;
+    if (!document || !host || !host.clientHeight) return;
+    const page = Math.min(document.numPages, Math.max(1, Math.floor(number)));
+    const element = host.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`);
+    if (!element) return;
+    lastPoint.current = null;
+    host.scrollTop += element.getBoundingClientRect().top - host.getBoundingClientRect().top
+      + progress * element.offsetHeight - 18;
+    position.page = page;
+    position.progress = progress;
+    setCurrentPage(page);
+  }, [document, position]);
+
+  // Keep the same page in view when the PDF is recompiled, resized or reopened.
+  useEffect(() => {
+    position.zoom = zoom;
+    const frame = requestAnimationFrame(() => goTo(position.page, position.progress));
+    return () => cancelAnimationFrame(frame);
+  }, [availableWidth, zoom, goTo, position]);
 
   const viewportPoint = useCallback((): PdfPoint | null => {
     const host = scroll.current;
@@ -159,13 +184,36 @@ export const PaperPdfPreview = forwardRef<PaperPdfPreviewHandle, Props>(({ proje
 
   return (
     <div className="paper-pdf-viewer">
-      <div className="paper-pdf-tools"><span>{document ? `${currentPage} / ${document.numPages} 页` : '正在加载 PDF'}</span>
+      <div className="paper-pdf-tools">{document ? <>
+        <input type="text" inputMode="numeric" aria-label="跳到 PDF 页码" title="输入页码，按 Enter 跳转"
+          value={pageInput ?? currentPage} onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ''))}
+          onFocus={(e) => e.target.select()} onBlur={() => setPageInput(null)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              if (pageInput && Number(pageInput) > 0) goTo(Number(pageInput));
+              event.currentTarget.blur();
+            }
+            if (event.key === 'Escape') event.currentTarget.blur();
+          }} />
+        <span>/ {document.numPages} 页</span>
+      </> : error ? '加载失败' : '正在加载 PDF'}
         <span className="paper-command-spacer" />
         <button type="button" title="缩小 PDF" onClick={() => setZoom((value) => Math.max(.5, value - .15))}><Minus size={12} /></button>
         <button type="button" title="适应宽度" onClick={() => setZoom(1)}>{zoom === 1 ? '适应宽度' : `${Math.round(zoom * 100)}%`}</button>
         <button type="button" title="放大 PDF" onClick={() => setZoom((value) => Math.min(3, value + .15))}><Plus size={12} /></button>
       </div>
-      <div ref={scroll} className="paper-pdf-scroll" onScroll={() => { const point = viewportPoint(); if (point) setCurrentPage(point.page); }}
+      <div ref={scroll} className="paper-pdf-scroll" onScroll={(event) => {
+        const host = event.currentTarget;
+        if (!host.clientHeight) return;
+        const point = viewportPoint();
+        if (!point) return;
+        setCurrentPage(point.page);
+        const element = host.querySelector<HTMLElement>(`[data-pdf-page="${point.page}"]`);
+        if (element?.offsetHeight) {
+          position.page = point.page;
+          position.progress = (host.getBoundingClientRect().top + 18 - element.getBoundingClientRect().top) / element.offsetHeight;
+        }
+      }}
         onClick={(event) => {
           if (!(event.target instanceof Element)) return;
           const element = event.target.closest<HTMLElement>('[data-pdf-page]');

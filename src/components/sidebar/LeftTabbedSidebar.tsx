@@ -9,6 +9,8 @@ import {
   getPaperWorkspaceVersion,
 } from '../../store/useProjectStore';
 import { canInsertGraphic } from '../../core/paper/figure-insertion';
+import { isPaperCanvas, roleNames } from '../../core/paper/existing-paper';
+import { confirmDeleteDrawing } from '../../store/useStudioStore';
 import { generateScientificIllustration } from '../../core/agent/illustration-prompt';
 import { PRIMITIVE_LIBRARY } from '../../core/tikz/primitives';
 import {
@@ -175,7 +177,6 @@ export const LeftTabbedSidebar: React.FC = () => {
     switchCanvasFile,
     createNewCanvasFile,
     duplicateCurrentCanvasFile,
-    deleteCanvasFile,
     refreshProjectAssets,
     registerLocalBrowserAssetFiles,
     registerGeneratedAsset,
@@ -200,7 +201,6 @@ export const LeftTabbedSidebar: React.FC = () => {
     switchCanvasFile: s.switchCanvasFile,
     createNewCanvasFile: s.createNewCanvasFile,
     duplicateCurrentCanvasFile: s.duplicateCurrentCanvasFile,
-    deleteCanvasFile: s.deleteCanvasFile,
     refreshProjectAssets: s.refreshProjectAssets,
     registerLocalBrowserAssetFiles: s.registerLocalBrowserAssetFiles,
     registerGeneratedAsset: s.registerGeneratedAsset,
@@ -400,7 +400,7 @@ export const LeftTabbedSidebar: React.FC = () => {
 
       {leftTab === 'code' ? (
         <div className="flex-1 overflow-hidden">
-          <TikzCodePanel />
+          <TikzCodePanel key={`${projectDir}:${activeCanvasFileName}`} />
         </div>
       ) : leftTab === 'project' ? (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -520,6 +520,7 @@ export const LeftTabbedSidebar: React.FC = () => {
                       <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-500 uppercase font-mono shrink-0">
                         {pf.category === 'main'
                           ? '主文档'
+                          : pf.role ? roleNames[pf.role]
                           : pf.category === 'bib'
                             ? 'BibTeX'
                             : pf.category === 'style'
@@ -537,7 +538,7 @@ export const LeftTabbedSidebar: React.FC = () => {
               <div className="flex items-center justify-between mb-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
                   <FileText className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>科研配图 figures/*.tikz ({canvases.length})</span>
+                  <span>科研配图 ({canvases.length})</span>
                 </div>
                 <button
                   type="button"
@@ -585,7 +586,7 @@ export const LeftTabbedSidebar: React.FC = () => {
                           )}
                         </div>
                         <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
-                          figures/{stem}.tikz
+                          {isPaperCanvas(c.fileName) ? c.fileName : `figures/${stem}.tikz`}
                         </div>
                       </div>
 
@@ -603,10 +604,10 @@ export const LeftTabbedSidebar: React.FC = () => {
                             <Copy className="w-3 h-3" />
                           </button>
                         )}
-                        {canvases.length > 1 && (
+                        {canvases.length > 1 && !isPaperCanvas(c.fileName) && (
                           <button
                             type="button"
-                            onClick={() => void deleteCanvasFile(c.fileName)}
+                            onClick={() => void confirmDeleteDrawing(c.fileName)}
                             className="p-1 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-600"
                             title="删除此画布"
                           >
@@ -909,13 +910,15 @@ export const LeftTabbedSidebar: React.FC = () => {
                   <Layers className="w-3.5 h-3.5 text-blue-600" />
                   <span>深度学习架构组件</span>
                 </div>
-                <span className="text-[10px] text-slate-400">点击追加至画布</span>
+                <span className="text-[11px] text-slate-500">点击添加 · 拖放定位</span>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 {dlPrimitives.map((item) => (
                   <button
                     key={item.id}
-                    onClick={() => addPrimitiveToCanvas(item.id)}
+                    draggable
+                    onDragStart={(event) => { event.dataTransfer.setData('application/x-agentikz-primitive', item.id); event.dataTransfer.effectAllowed = 'copy'; }}
+                    onClick={() => { addPrimitiveToCanvas(item.id); useWorkspaceStore.getState().setActiveTool('select'); }}
                     className="group text-left p-2 rounded-lg border border-slate-200/90 bg-white hover:border-blue-400 hover:bg-blue-50/25 transition-all flex flex-col justify-between cursor-pointer"
                   >
                     <div className="flex items-center justify-between w-full mb-1">
@@ -944,7 +947,9 @@ export const LeftTabbedSidebar: React.FC = () => {
                 {chartPrimitives.map((item) => (
                   <button
                     key={item.id}
-                    onClick={() => addPrimitiveToCanvas(item.id, 7.2, 2.2)}
+                    draggable
+                    onDragStart={(event) => { event.dataTransfer.setData('application/x-agentikz-primitive', item.id); event.dataTransfer.effectAllowed = 'copy'; }}
+                    onClick={() => { addPrimitiveToCanvas(item.id); useWorkspaceStore.getState().setActiveTool('select'); }}
                     className="group text-left p-2 rounded-lg border border-slate-200/90 bg-white hover:border-amber-400 hover:bg-amber-50/20 transition-all flex flex-col justify-between cursor-pointer"
                   >
                     <div className="flex items-center justify-between w-full mb-1">

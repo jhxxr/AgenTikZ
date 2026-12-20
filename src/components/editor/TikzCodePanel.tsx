@@ -1,4 +1,5 @@
 import { useShallow } from 'zustand/react/shallow';
+import { latexColors } from './latexColors';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import {
@@ -358,6 +359,7 @@ export const TikzCodePanel: React.FC = () => {
             bracketMatching: true,
           }}
           extensions={[
+            latexColors,
             tikzHighlightField,
             EditorView.lineWrapping,
             EditorView.theme({

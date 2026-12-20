@@ -85,7 +85,7 @@ export const FloatingSelectionBar: React.FC = () => {
 
   return (
     <div
-      className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 max-w-[95%] bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-2xl shadow-lg px-2.5 py-1.5 flex items-center gap-2 select-none"
+      className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 w-max max-w-[95%] overflow-x-auto bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-xl shadow-md px-2.5 py-1.5 flex items-center gap-2 select-none"
       onPointerDown={(e) => e.stopPropagation()}
     >
       {/* NODE CONTEXTUAL CONTROLS */}
@@ -137,19 +137,19 @@ export const FloatingSelectionBar: React.FC = () => {
                   {[
                     {
                       id: 'neutral' as const,
-                      label: '⚪ 基线',
+                      label: '基线',
                       fill: theme.colorRoles.neutral.fill,
                       draw: theme.colorRoles.neutral.stroke,
                     },
                     {
                       id: 'signal' as const,
-                      label: '📡 主干',
+                      label: '主干',
                       fill: theme.colorRoles.signal.fill,
                       draw: theme.colorRoles.signal.stroke,
                     },
                     {
                       id: 'hero' as const,
-                      label: '🎯 主证据',
+                      label: '主证据',
                       fill: theme.colorRoles.hero.fill,
                       draw: theme.colorRoles.hero.stroke,
                     },

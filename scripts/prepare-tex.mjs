@@ -36,7 +36,7 @@ const FONT_FILES = [
   ['NotoSansCJKsc-Bold.otf', `${NOTO}/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf`, 'b5f0d1a190a7f9b43c310a8850630af12553df32c4c050543f9059732d9b4c0a'],
   ['LICENSE-NotoSansCJK-OFL.txt', `${NOTO}/LICENSE`, '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2'],
 ];
-const WARMUP = ['figure.tex', 'paper.tex', 'varwidth.tex'];
+const WARMUP = ['figure.tex', 'paper.tex', 'varwidth.tex', 'elsevier.tex'];
 const STYLE_FILES = ['agentikz-fonts.sty'];
 
 const rustc = spawnSync('rustc', ['-vV'], { encoding: 'utf8', windowsHide: true });

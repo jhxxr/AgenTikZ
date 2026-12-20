@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  AlertCircle, FileText, Layers, Loader2, MousePointer2, PanelRightClose, PanelRightOpen, Sparkles, SquarePen, Zap,
+  AlertCircle, FileText, Layers, Loader2, MousePointer2, PanelRightClose, SquarePen, Zap,
 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useProjectStore } from '../../store/useProjectStore';
 import { usePaperBuildStore } from '../../store/usePaperBuildStore';
+import { useStudioStore } from '../../store/useStudioStore';
 import { PUBLICATION_WORKFLOW_TEMPLATES } from '../../core/agent/figure-contract';
 import { AgentComposer, EMPTY_DRAFT, type ComposerDraft } from './AgentComposer';
 import { AgentPicker } from './AgentPicker';
@@ -17,11 +18,11 @@ import { SkillMenu, type SkillItem } from './SkillMenu';
 import { formatElapsed, isDesktop, shortAgentName, useElapsedSeconds } from './agent-ui';
 
 const WIDTH_KEY = 'agentikz.agentPanelWidth';
-const DEFAULT_WIDTH = 380;
+const DEFAULT_WIDTH = 344;
 const MIN_WIDTH = 320;
 const MAX_WIDTH = 720;
 const clampWidth = (width: number) => {
-  const room = typeof window === 'undefined' ? MAX_WIDTH : Math.max(MIN_WIDTH, window.innerWidth - 480);
+  const room = typeof window === 'undefined' ? MAX_WIDTH : Math.max(MIN_WIDTH, window.innerWidth - 750);
   return Math.round(Math.min(Math.max(width, MIN_WIDTH), Math.min(MAX_WIDTH, room)));
 };
 const readWidth = () => {
@@ -147,8 +148,10 @@ export const RightAgentPanel: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const mac = /mac/i.test(navigator.platform);
+      if (event.defaultPrevented || event.isComposing || document.querySelector('[aria-modal="true"],dialog[open]')) return;
       if (event.key.toLowerCase() !== 'l' || event.altKey || event.shiftKey || !(mac ? event.metaKey : event.ctrlKey)) return;
       event.preventDefault();
+      useStudioStore.setState({ focused: false });
       setCollapsed(false);
       focusComposer();
     };
@@ -224,26 +227,10 @@ export const RightAgentPanel: React.FC = () => {
     [activeSession?.messages]);
   const canRetry = !isStreaming && !!lastPrompt;
 
-  if (collapsed) {
-    return (
-      <aside aria-label="项目助手（已折叠）" className="flex h-full w-11 shrink-0 select-none flex-col items-center gap-2 border-l border-slate-200 bg-white py-2.5">
-        <button type="button" onClick={togglePanel} title="展开项目助手 (Ctrl+L)" aria-label="展开项目助手"
-          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer">
-          <PanelRightOpen className="h-4 w-4" />
-        </button>
-        <button type="button" onClick={togglePanel} title={isStreaming ? '正在运行，点击查看' : '展开项目助手'}
-          className="flex flex-1 flex-col items-center gap-2 rounded-lg px-1 py-2 text-slate-500 hover:bg-slate-50 hover:text-slate-900 cursor-pointer">
-          {isStreaming ? <Loader2 className="h-4 w-4 animate-spin text-blue-600" /> : <Sparkles className="h-4 w-4" />}
-          <span className="text-[11px] font-medium tracking-widest" style={{ writingMode: 'vertical-rl' }}>
-            {isStreaming ? `运行中 ${formatElapsed(elapsed)}` : '项目助手'}
-          </span>
-        </button>
-      </aside>
-    );
-  }
+  if (collapsed) return null;
 
   return (
-    <aside aria-label="项目助手" style={{ width }}
+    <aside aria-label="项目助手" style={{ width, maxWidth: 'max(320px, 100vw - 750px)' }}
       className={`relative flex h-full shrink-0 flex-col border-l border-slate-200 bg-white ${resizing ? 'select-none' : ''}`}>
       <div role="separator" aria-orientation="vertical" aria-label="调整助手面板宽度" title="拖动调整宽度，双击恢复默认"
         onPointerDown={startResize}
@@ -253,7 +240,7 @@ export const RightAgentPanel: React.FC = () => {
         }}
         className={`absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize transition-colors ${resizing ? 'bg-blue-400/50' : 'hover:bg-blue-300/40'}`} />
 
-      <header className="flex shrink-0 items-center gap-1 border-b border-slate-200/80 px-2 py-1.5 select-none">
+      <header className="flex h-12 shrink-0 items-center gap-1 border-b border-slate-200/80 px-3 select-none">
         <SessionMenu sessions={sessions} activeSession={activeSession} currentProjectId={projectDir || 'temporary'}
           streamingSessionId={isStreaming ? streamingSessionId : null}
           onSwitch={(id) => { actions.switchSession(id); focusComposer(); }}
@@ -279,8 +266,8 @@ export const RightAgentPanel: React.FC = () => {
       {autoMode && (
         <div role="status" className="shrink-0 border-b border-amber-100 bg-amber-50/60 px-3 py-1.5 text-[11px] leading-relaxed text-amber-800">
           {activeAgentId === 'pi'
-            ? '自动模式 · 边写边改，每次有效修改立即应用，无需确认，可撤回；Pi 仍仅使用项目工具。'
-            : '自动模式 · 边写边改，无需确认，可撤回；允许本机文件读写、命令执行。仅对信任的 Agent 开启。'}
+            ? '修改自动写入，仅使用项目工具。需要逐项确认时切到手动审核。'
+            : '自动写入，允许本机文件读写和命令执行。仅对可信 Agent 开启。'}
         </div>
       )}
 

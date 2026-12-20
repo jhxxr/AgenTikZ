@@ -16,6 +16,9 @@ import { CanvasGeometry } from './CanvasGeometry';
 import { LatexLabel } from './LatexLabel';
 import { ChartSubTarget, PgfChartRenderer } from './PgfChartRenderer';
 import { CM_TO_PX, centerCanvasView, getCanvasContentBounds, zoomCanvasAt } from '../../core/canvas/viewport';
+import { isPaperCanvas } from '../../core/paper/existing-paper';
+import { EMPTY_TIKZ_CODE } from '../../core/templates/blank-document';
+import { useStudioStore } from '../../store/useStudioStore';
 import {
   ZoomIn,
   ZoomOut,
@@ -27,6 +30,11 @@ import {
   BookOpenText,
   Copy,
   Edit3,
+  Box,
+  Blocks,
+  ChartColumn,
+  Layers,
+  Ruler,
   X,
 } from 'lucide-react';
 
@@ -204,9 +212,8 @@ export const InteractiveCanvas: React.FC = () => {
     redo: s.redo,
   })));
 
-  const { activeCanvasName, assetDataUrls, ensureAssetDataUrl } =
+  const { assetDataUrls, ensureAssetDataUrl } =
     useProjectStore(useShallow((s) => ({
-    activeCanvasName: s.activeCanvasName,
     assetDataUrls: s.assetDataUrls,
     ensureAssetDataUrl: s.ensureAssetDataUrl,
   })));
@@ -216,7 +223,7 @@ export const InteractiveCanvas: React.FC = () => {
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [spacePressed, setSpacePressed] = useState(false);
   const spacePressedRef = useRef(false);
-  const centeredDocuments = useRef(new Set<string>());
+  const centeredDocument = useRef<string | null>(null);
   const contentBounds = useMemo(() => getCanvasContentBounds(parsedDoc), [parsedDoc]);
   const requiresExactPreview = parsedDoc.diagnostics.length > 0;
   const hasNativeGeometry = !!parsedDoc.coordinateScene &&
@@ -250,8 +257,21 @@ export const InteractiveCanvas: React.FC = () => {
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
+    let previous = { width: 0, height: 0 };
     const update = () => {
       const { width, height } = svg.getBoundingClientRect();
+      if (width <= 0 || height <= 0) return;
+      // When hiding panels or splitting the preview, keep the point the user
+      // was looking at centered without changing any coordinates or zoom.
+      const view = useWorkspaceStore.getState();
+      if (previous.width && view.parsedDoc.elements.length &&
+          (width !== previous.width || height !== previous.height)) {
+        view.setPan({
+          x: view.pan.x + (width - previous.width) / (2 * view.zoom),
+          y: view.pan.y + (height - previous.height) / (2 * view.zoom),
+        });
+      }
+      previous = { width, height };
       setViewport({ width, height });
     };
     update();
@@ -264,13 +284,14 @@ export const InteractiveCanvas: React.FC = () => {
   useEffect(() => {
     if (!contentBounds || !viewport.width || !viewport.height) return;
     const key = `${projectDir}:${activeCanvasFileName}`;
-    if (centeredDocuments.current.has(key)) return;
-    centeredDocuments.current.add(key);
+    if (centeredDocument.current === key) return;
+    centeredDocument.current = key;
     const view = useWorkspaceStore.getState();
     if (view.zoom === 1 && view.pan.x === 80 && view.pan.y === 495) {
-      setPan(centerCanvasView(contentBounds, viewport, 1).pan);
+      if (isPaperCanvas(activeCanvasFileName)) fitCanvasToContent(0.25, viewport);
+      else setPan(centerCanvasView(contentBounds, viewport, 1).pan);
     }
-  }, [contentBounds, viewport, projectDir, activeCanvasFileName, setPan]);
+  }, [contentBounds, viewport, projectDir, activeCanvasFileName, setPan, fitCanvasToContent]);
 
   // A native non-passive listener prevents browser zoom while navigating the canvas.
   useEffect(() => {
@@ -379,6 +400,7 @@ export const InteractiveCanvas: React.FC = () => {
     xCm?: number;
     yCm?: number;
   }>({});
+  const movedGesture = useRef<typeof dragState>(null);
 
   // Universal Inline Editor Modal (supports Node Label, 3D Channels, Edge Label, Chart Title/Axes/Legend, or Figure Caption)
   const [inlineEditor, setInlineEditor] = useState<
@@ -435,7 +457,7 @@ export const InteractiveCanvas: React.FC = () => {
 
     canvasRef.current?.focus();
     if ((activeTool === 'edge' || activeTool === 'residual') && nodesById.has(elementId)) {
-      if (selectedIds.length === 1 && selectedIds[0] !== elementId) {
+      if (selectedIds.length === 1 && nodesById.has(selectedIds[0]) && selectedIds[0] !== elementId) {
         addEdgeBetweenNodes(
           selectedIds[0],
           elementId,
@@ -459,8 +481,6 @@ export const InteractiveCanvas: React.FC = () => {
       nextSelection = [elementId];
       setSelectedIds(nextSelection);
     }
-
-    useWorkspaceStore.getState().pushUndoSnapshot();
 
     const initialPositions: Array<{ id: string; x: number; y: number }> = [];
     for (const id of nextSelection) {
@@ -487,7 +507,6 @@ export const InteractiveCanvas: React.FC = () => {
     dir: ResizeHandleDir
   ) => {
     e.stopPropagation();
-    useWorkspaceStore.getState().pushUndoSnapshot();
     setDragState({
       mode: 'resize_node',
       startClientX: e.clientX,
@@ -511,7 +530,6 @@ export const InteractiveCanvas: React.FC = () => {
     edge: TikzEdgeElement
   ) => {
     e.stopPropagation();
-    useWorkspaceStore.getState().pushUndoSnapshot();
     setDragState({
       mode: 'route_edge',
       startClientX: e.clientX,
@@ -575,6 +593,7 @@ export const InteractiveCanvas: React.FC = () => {
 
     const primId = toolToPrimMap[activeTool];
     if (primId) {
+      centeredDocument.current = `${projectDir}:${activeCanvasFileName}`;
       addPrimitiveToCanvas(primId, snapX, snapY);
       setActiveTool('select');
       return;
@@ -596,6 +615,14 @@ export const InteractiveCanvas: React.FC = () => {
 
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!dragState) return;
+    // A click or a slightly shaky double-click must not consume undo or erase redo.
+    if (dragState.mode !== 'pan' && dragState.mode !== 'connect' && movedGesture.current !== dragState) {
+      if (dragState.mode === 'move' && !dragState.pathPoint && !dragState.initialPositions.length) return;
+      if (Math.hypot(e.clientX - dragState.startClientX, e.clientY - dragState.startClientY) < 3) return;
+      movedGesture.current = dragState;
+      svgRef.current?.setPointerCapture(e.pointerId);
+      useWorkspaceStore.getState().pushUndoSnapshot();
+    }
     if (dragState.pathPoint) {
       const { id, index, x, y } = dragState.pathPoint;
       updatePathById(id, { point: { index,
@@ -942,7 +969,6 @@ export const InteractiveCanvas: React.FC = () => {
                       onPointerDown={(e) => {
                         e.stopPropagation();
                         setSelectedIds([edge.id]);
-                        useWorkspaceStore.getState().pushUndoSnapshot();
                         setDragState({
                           mode: 'move_edge_label',
                           startClientX: e.clientX,
@@ -1570,7 +1596,7 @@ export const InteractiveCanvas: React.FC = () => {
           cx={originX + point.x.value * point.x.basis + (point.x.offset || 0)} cy={originY + point.y.value * point.y.basis + (point.y.offset || 0)}
           r={3.2} fill="#DBEAFE" stroke="#2563eb" strokeWidth={1}
           onPointerDown={(event) => {
-            event.stopPropagation(); useWorkspaceStore.getState().pushUndoSnapshot();
+            event.stopPropagation();
             setDragState({ mode: 'move', startClientX: event.clientX, startClientY: event.clientY, initialPan: { ...pan }, initialPositions: [],
               pathPoint: { id: path.id, index, x: point.x.value * point.x.basis + (point.x.offset || 0), y: point.y.value * point.y.basis + (point.y.offset || 0) } });
           }} />)}
@@ -1591,9 +1617,20 @@ export const InteractiveCanvas: React.FC = () => {
   return (
     <div
       ref={canvasRef}
+      data-canvas-workbench
       className="relative flex-1 h-full bg-slate-50 overflow-hidden select-none flex flex-col outline-none"
       onKeyDown={(e) => {
-        if (inlineEditor || (e.target instanceof HTMLElement && e.target.closest('input, textarea, [contenteditable="true"]'))) return;
+        if (inlineEditor || e.nativeEvent.isComposing || (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable="true"]'))) return;
+        if (e.code === 'Space' && e.target instanceof Element && e.target.closest('button')) return;
+        if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !dragState) {
+          const key = e.key.toLowerCase();
+          if (key === 'f') { fitCanvasToContent(0.5, viewport); e.preventDefault(); return; }
+          if (key === 'v' || key === 'n' || key === 'e') {
+            setActiveTool(key === 'v' ? 'select' : key === 'n' ? 'node' : 'edge');
+            e.preventDefault();
+            return;
+          }
+        }
         if (e.code === 'Space') {
           e.preventDefault();
           spacePressedRef.current = true;
@@ -1673,11 +1710,16 @@ export const InteractiveCanvas: React.FC = () => {
             const relPath = e.dataTransfer.getData(
               'application/x-agentikz-asset'
             );
-            if (relPath) {
+            const primitive = e.dataTransfer.getData('application/x-agentikz-primitive');
+            if (relPath || primitive) {
               const pt = clientToTikzCm(e.clientX, e.clientY);
               const snapX = snapToGrid ? Math.round(pt.x * 5) / 5 : pt.x;
               const snapY = snapToGrid ? Math.round(pt.y * 5) / 5 : pt.y;
-              addImageAssetToCanvas(relPath, snapX, snapY);
+              centeredDocument.current = `${projectDir}:${activeCanvasFileName}`;
+              if (primitive) addPrimitiveToCanvas(primitive, snapX, snapY);
+              else addImageAssetToCanvas(relPath, snapX, snapY);
+              setActiveTool('select');
+              canvasRef.current?.focus();
             }
           }}
           className="flex-1 w-full h-full min-w-0 bg-slate-50"
@@ -1948,6 +1990,32 @@ export const InteractiveCanvas: React.FC = () => {
           </g>
         </svg>
 
+        {tikzCode === EMPTY_TIKZ_CODE && activeTool === 'select' && previewMode === 'interactive' && !dragState && (
+          <div className="canvas-start no-print">
+            <div className="canvas-start-mark" aria-hidden="true">
+              <span /><i /><span /><i /><span />
+            </div>
+            <h2>从第一个图元开始</h2>
+            <p>点击快速添加，或从组件库拖到画布上</p>
+            <div className="canvas-start-actions">
+              {([
+                ['prim_ffn', '网络层', Layers],
+                ['prim_cuboid', '3D 张量', Box],
+                ['chart_line', '折线图', ChartColumn],
+              ] as const).map(([id, label, Icon]) => <button type="button" key={id} onClick={() => {
+                addPrimitiveToCanvas(id);
+                canvasRef.current?.focus();
+              }}><Icon size={17} />{label}</button>)}
+            </div>
+            <button type="button" onClick={() => { useStudioStore.setState({ focused: false }); setLeftTab('library'); }}><Blocks size={14} />浏览全部组件</button>
+          </div>
+        )}
+        {activeTool !== 'select' && <div className="canvas-tool-tip no-print" role="status">
+          {activeTool === 'edge' || activeTool === 'residual'
+            ? selectedIds.length === 1 && nodesById.has(selectedIds[0]) ? '点击目标节点完成连线' : '先点击起点，再选择终点'
+            : '在画布空白处点击放置'}<kbd>Esc 取消</kbd>
+        </div>}
+
         {/* Legacy overlay mode also stays side-by-side so it cannot obscure editing. */}
         {previewMode !== 'interactive' && (
           <div
@@ -2040,7 +2108,13 @@ export const InteractiveCanvas: React.FC = () => {
       {/* Universal Inline Editor Modal (Node / Edge / Chart Title·Axes·Legend / Figure Caption) */}
       {inlineEditor && (
         <div
+          role="dialog" aria-modal="true" aria-label="编辑图元"
           className="absolute inset-0 bg-slate-900/15 backdrop-blur-[1px] flex items-center justify-center z-40"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+              event.preventDefault(); event.stopPropagation(); setInlineEditor(null); canvasRef.current?.focus();
+            }
+          }}
           onClick={() => setInlineEditor(null)}
         >
           <div
@@ -2317,13 +2391,12 @@ export const InteractiveCanvas: React.FC = () => {
       )}
 
       {/* Bottom Floating Status & Canvas Controls Bar */}
-      <div className="no-print absolute top-3 left-3 flex items-center gap-2 rounded-lg border border-slate-200/80 bg-white/90 px-2.5 py-1.5 text-[11px] text-slate-500 pointer-events-none">
+      <div className={`no-print absolute top-3 left-3 flex items-center gap-2 rounded-lg border border-slate-200/80 bg-white/90 px-2.5 py-1.5 text-[11px] text-slate-500 pointer-events-none ${selectedIds.length || requiresExactPreview ? 'invisible' : ''}`}>
         <InfinityIcon className="w-3.5 h-3.5 text-blue-600" />
         <span className="font-medium text-slate-700">无限画布</span>
-        <span className="max-w-40 truncate">{activeCanvasName}</span>
       </div>
-      <div className="no-print absolute bottom-2.5 left-3 right-3 flex items-center justify-between pointer-events-none">
-        <div className="flex items-center gap-1.5 bg-white/95 border border-slate-200/90 shadow-xs rounded-lg px-2 py-1 pointer-events-auto">
+      <div className="no-print absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
+        <div className="flex max-w-full shrink-0 items-center gap-1.5 overflow-x-auto whitespace-nowrap bg-white/95 border border-slate-200/90 shadow-xs rounded-lg px-2 py-1 pointer-events-auto">
           <button
             onClick={() => zoomAtCenter(zoom / 1.2)}
             className="p-1 text-slate-600 hover:bg-slate-100 rounded"
@@ -2353,7 +2426,7 @@ export const InteractiveCanvas: React.FC = () => {
           <button
             onClick={() => fitCanvasToContent(0.5, viewport)}
             className="p-1 text-slate-600 hover:bg-slate-100 rounded"
-            title="查看全部内容 (Fit)，仅调整视图"
+            title="查看全部内容 (F)，仅调整视图"
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
@@ -2400,11 +2473,11 @@ export const InteractiveCanvas: React.FC = () => {
             }`}
             title="切换顶刊单栏 (89mm) / 双栏 (183mm) 版面宽度参考线"
           >
-            {columnGuideMode === 'none'
-              ? '📏 栏宽参考线'
+            <Ruler size={13} />{columnGuideMode === 'none'
+              ? '栏宽'
               : columnGuideMode === 'single'
-                ? `📏 单栏 ${Math.round(theme.columnWidthMm.single)}mm`
-                : `📏 双栏 ${Math.round(theme.columnWidthMm.double)}mm`}
+                ? `单栏 ${Math.round(theme.columnWidthMm.single)}mm`
+                : `双栏 ${Math.round(theme.columnWidthMm.double)}mm`}
           </button>
           {selectedIds.length > 0 && (
             <>

@@ -62,6 +62,8 @@ pub fn run() {
             templates::paper_template_verify,
             templates::paper_template_create_project,
             project::project_pick_directory,
+            project::paper_import::project_inspect_paper,
+            project::paper_import::project_compile_figure,
             project::project_open_workspace,
             project::project_load_canvas,
             project::project_save_canvas,

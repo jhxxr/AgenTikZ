@@ -1,0 +1,18 @@
+%% Cache elsarticle and its numeric bibliography style for existing manuscripts.
+%% This is a build fixture, not a journal submission template.
+\documentclass[preprint,12pt]{elsarticle}
+\begin{filecontents*}{warmup-refs.bib}
+@misc{sample, author={Example Author}, title={Build fixture}, year={2020}}
+\end{filecontents*}
+\begin{document}
+\begin{frontmatter}
+\title{Manuscript import check}
+\author{Example Author}
+\begin{abstract}A short abstract.\end{abstract}
+\begin{keyword}Signal processing\end{keyword}
+\end{frontmatter}
+\section{Introduction}
+Reference test \cite{sample}.
+\bibliographystyle{elsarticle-num}
+\bibliography{warmup-refs}
+\end{document}

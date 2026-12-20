@@ -10,9 +10,14 @@ import {
 } from '../core/paper/paper-templates';
 import { useWorkspaceStore } from './useWorkspaceStore';
 import { createPaperFromTemplate } from '../core/paper/template-library';
+import { buildFigureIndex } from '../core/paper/figure-links';
+import {
+  drawingPath, isManuscriptTarget, isPaperCanvas, pairedGraphics, withPaperCanvases,
+  type ImportedPaper, type PaperChoice, type PaperScan, type PaperRole,
+} from '../core/paper/existing-paper';
 import { isEditablePaperPath, isPaperFilePath, type PaperFileChange } from '../types/project-agent';
 import {
-  canvasFigurePath, canInsertGraphic, defaultFigureLabel, defaultFigureSpan, ensureFigurePackages,
+  canInsertGraphic, defaultFigureLabel, defaultFigureSpan, ensureFigurePackages,
   escapeLatexText, findExistingFigure, hasDrawableFigure, insertFigureAtSafePosition,
   manuscriptCode, normalizeFigurePath, uniqueFigureLabel,
   type FigureInsertionOptions, type FigureInsertionResult, type FigureInsertSource, type PaperInsertionLocation,
@@ -20,13 +25,26 @@ import {
 
 export const AGENTIKZ_FOLDER_NAME = 'agentikzfile';
 
+/** CodeMirror positions count a CRLF pair as one character. */
+function editorLength(source: string) {
+  return source.replace(/\r\n/g, '\n').length;
+}
+
+function sourceOffset(source: string, editorOffset: number) {
+  let offset = editorOffset;
+  for (let i = source.indexOf('\r\n'); i >= 0 && i < offset; i = source.indexOf('\r\n', i + 2)) offset++;
+  return offset;
+}
+
 export type WorkbenchMode = 'figure' | 'paper';
-export type ProjectPickerTab = 'open' | 'create_template';
+export type ProjectPickerTab = 'open' | 'import_paper' | 'create_template';
 
 export interface PaperFileItem {
   relativePath: string;
   fileName: string;
-  category: 'main' | 'section' | 'bib' | 'style' | 'figure_tikz' | 'other';
+  category: 'main' | 'section' | 'bib' | 'style' | 'figure_tikz' | 'support' | 'other';
+  role?: PaperRole;
+  documentClass?: string;
   sizeBytes: number;
   modifiedAt: number;
 }
@@ -257,10 +275,12 @@ interface ProjectState {
 
   // One-Stop Paper + Figure Workbench Mode
   workbenchMode: WorkbenchMode;
+  importedPaper: ImportedPaper | null;
   paperFiles: PaperFileItem[];
   activePaperFilePath: string;
   paperFileContents: Record<string, string>;
   paperDirtyFiles: Record<string, boolean>;
+  paperSaveErrors: Record<string, string>;
   paperEditRevision: number;
   lastPaperCursorOffset: number | null;
   isInsertFigureModalOpen: boolean;
@@ -293,7 +313,7 @@ interface ProjectState {
   setAutoOpenLastProject: (autoOpen: boolean) => void;
   setAutoSyncTikz: (autoSync: boolean) => void;
   pickAndOpenDirectory: () => Promise<boolean>;
-  openProjectDirectory: (dirPath: string, options?: { workbenchMode?: WorkbenchMode }) => Promise<boolean>;
+  openProjectDirectory: (dirPath: string, options?: { workbenchMode?: WorkbenchMode; paperImport?: PaperChoice }) => Promise<boolean>;
   initPaperWorkspace: (
     dirPath: string,
     templateId: PaperVenueTemplateId,
@@ -373,11 +393,30 @@ function buildCurrentCanvasDoc(
   };
 }
 
+function canvasNameTaken(fileName: string, canvases: CanvasFileSummary[], files: PaperFileItem[]) {
+  const mirror = `figures/${fileName.replace(/\.canvas\.json$/i, '')}.tikz`.toLowerCase();
+  return canvases.some((c) => c.fileName.toLowerCase() === fileName.toLowerCase()) ||
+    files.some((file) => file.relativePath.toLowerCase() === mirror);
+}
+
+function loadDrawing(doc: CanvasFileDocument | string) {
+  isApplyingCanvasSwitch = true;
+  try {
+    const workspace = useWorkspaceStore.getState();
+    workspace.applyCanvasDocumentState(typeof doc === 'string' ? { tikzCode: doc } : doc);
+    if (typeof doc === 'string') workspace.setSelectedIds([]);
+  } finally {
+    isApplyingCanvasSwitch = false;
+  }
+}
+
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
 const paperAutoSaveTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 const figureInsertions = new Set<number>();
 const reservedAssetPaths = new Map<number, Set<string>>();
 let paperWorkspaceVersion = 0;
+// Last successfully read/written bytes for conflict checks on imported originals.
+const importedDiskText = new Map<string, string>();
 let assetScanSequence = 0;
 export function getPaperWorkspaceVersion(): number { return paperWorkspaceVersion; }
 const inFlightPaperSaves = new Map<
@@ -457,10 +496,12 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     recentProjects: initialPrefs.recentProjects,
 
     workbenchMode: 'figure',
+    importedPaper: null,
     paperFiles: [],
     activePaperFilePath: 'main.tex',
     paperFileContents: {},
     paperDirtyFiles: {},
+    paperSaveErrors: {},
     paperEditRevision: 0,
     lastPaperCursorOffset: null,
     isInsertFigureModalOpen: false,
@@ -562,6 +603,10 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     openProjectDirectory: async (dirPath, options) => {
       const trimmed = dirPath.trim();
       if (!trimmed) return false;
+      if (options?.paperImport && !isTauriRuntime()) {
+        set({ errorMessage: '导入本地论文需要桌面版。' });
+        return false;
+      }
 
       if (autoSaveTimer) {
         clearTimeout(autoSaveTimer);
@@ -604,18 +649,38 @@ export const useProjectStore = create<ProjectState>((set, get) => {
             };
             canvases: CanvasFileSummary[];
             assets: ProjectAssetItem[];
-          }>('project_open_workspace', { projectDir: trimmed });
+            importedPaper?: PaperScan & ImportedPaper;
+          }>('project_open_workspace', {
+            projectDir: trimmed, ...(options?.paperImport && { paperImport: options.paperImport }),
+          });
 
-          let canvases = info.canvases;
+          const imported = info.importedPaper;
+          if (options?.paperImport && !imported) throw new Error('桌面端未确认论文导入，请更新应用。');
+          const sources: Record<string, string> = {};
+          if (imported) {
+            sources[imported.mainFile] = await invoke<string>('project_read_text_file', {
+              projectDir: info.projectDir, relativePath: imported.mainFile,
+            });
+          }
+          let canvases = imported ? withPaperCanvases(info.canvases, imported.files) : info.canvases;
           let targetFile =
             info.meta.lastActiveCanvas &&
             canvases.some((c) => c.fileName === info.meta.lastActiveCanvas)
               ? info.meta.lastActiveCanvas
               : canvases[0]?.fileName;
 
-          // If this folder has no canvas files in `agentikzfile/` yet, create the first one from current canvas
-          if (!targetFile) {
-            const firstFileName = 'fig1-architecture.canvas.json';
+          if (targetFile && isPaperCanvas(targetFile)) {
+            const tikzCode = await invoke<string>('project_read_text_file', {
+              projectDir: info.projectDir, relativePath: targetFile,
+            });
+            sources[targetFile] = tikzCode;
+            loadDrawing(tikzCode);
+          } else if (!targetFile) {
+            // Do not generate an empty figures/*.tikz in an existing paper.
+            let firstFileName = 'fig1-architecture.canvas.json';
+            for (let n = 2; canvasNameTaken(firstFileName, canvases, imported?.files ?? []); n++) {
+              firstFileName = `fig1-architecture-${n}.canvas.json`;
+            }
             const firstName = 'Fig 1 - Architecture';
             const firstDoc = { ...buildCurrentCanvasDoc(firstFileName, firstName), tikzCode: EMPTY_TIKZ_CODE };
             const saveRes = await invoke<{
@@ -625,15 +690,10 @@ export const useProjectStore = create<ProjectState>((set, get) => {
               projectDir: info.projectDir,
               fileName: firstFileName,
               content: JSON.stringify(firstDoc, null, 2),
-              syncTikz: get().autoSyncTikz ? firstDoc.tikzCode : null,
+              syncTikz: null,
             });
             targetFile = saveRes.fileName;
-            isApplyingCanvasSwitch = true;
-            try {
-              useWorkspaceStore.getState().applyCanvasDocumentState(firstDoc);
-            } finally {
-              isApplyingCanvasSwitch = false;
-            }
+            loadDrawing(firstDoc);
             canvases = [
               {
                 fileName: saveRes.fileName,
@@ -649,22 +709,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
               projectDir: info.projectDir,
               fileName: targetFile,
             });
-            try {
-              const parsedDoc = JSON.parse(rawJson) as CanvasFileDocument;
-              isApplyingCanvasSwitch = true;
-              useWorkspaceStore.getState().applyCanvasDocumentState({
-                tikzCode: parsedDoc.tikzCode,
-                activeThemeId: parsedDoc.activeThemeId,
-                zoom: parsedDoc.zoom,
-                pan: parsedDoc.pan,
-                showGrid: parsedDoc.showGrid,
-                snapToGrid: parsedDoc.snapToGrid,
-                canvasWidthCm: parsedDoc.canvasWidthCm,
-                canvasHeightCm: parsedDoc.canvasHeightCm,
-              });
-            } finally {
-              isApplyingCanvasSwitch = false;
-            }
+            loadDrawing(JSON.parse(rawJson) as CanvasFileDocument);
           }
 
           const activeSummary =
@@ -694,6 +739,9 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           inFlightAssetLookups.clear();
           set({
             projectDir: info.projectDir,
+            importedPaper: imported ? {
+              mainFile: imported.mainFile, mainPdf: imported.mainPdf, journal: imported.journal,
+            } : null,
             projectName: info.projectName,
             storageDir: info.storageDir,
             exportDir: info.exportDir,
@@ -724,7 +772,15 @@ export const useProjectStore = create<ProjectState>((set, get) => {
             }
           }
 
-          await get().refreshPaperFiles();
+          if (imported) {
+            for (const [path, text] of Object.entries(sources)) importedDiskText.set(path, text);
+            set({
+              paperFiles: imported.files, paperFileContents: sources, activePaperFilePath: imported.mainFile,
+              paperEditRevision: get().paperEditRevision + 1,
+            });
+          } else {
+            await get().refreshPaperFiles();
+          }
           get().setWorkbenchMode(
             options?.workbenchMode ?? (
               get().paperFiles.some((f) => f.category === 'main' || f.category === 'section')
@@ -821,6 +877,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       savedEditVersion = editVersion;
       set({
         projectDir: cleanDir,
+        importedPaper: null,
         projectName: projName,
         storageDir: `${cleanDir}/${AGENTIKZ_FOLDER_NAME}`,
         exportDir: `${cleanDir}/${AGENTIKZ_FOLDER_NAME}/export`,
@@ -911,7 +968,15 @@ export const useProjectStore = create<ProjectState>((set, get) => {
             { projectDir }
           );
           if (workspaceVersion !== paperWorkspaceVersion) return;
-          set({ paperFiles: list });
+          const state = get();
+          if (state.importedPaper) {
+            const canvases = withPaperCanvases(state.canvases, list);
+            // Never discard an open editor buffer if its file was moved outside the app.
+            const active = state.canvases.find((canvas) => canvas.fileName === state.activeCanvasFileName);
+            if (active && !canvases.some((canvas) => canvas.fileName === active.fileName)) canvases.push(active);
+            set({ paperFiles: list, canvases });
+            void get().refreshProjectAssets();
+          } else set({ paperFiles: list });
           if (list.length > 0) {
             const curActive = get().activePaperFilePath;
             const target = list.some((f) => f.relativePath === curActive)
@@ -971,6 +1036,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       }
       // Never replace a newer editor buffer or navigate the user's editor from a tool.
       if (Object.hasOwn(get().paperFileContents, relativePath)) return get().paperFileContents[relativePath];
+      if (state.importedPaper) importedDiskText.set(relativePath, content);
       set((s) => ({ paperFileContents: { ...s.paperFileContents, [relativePath]: content } }));
       return content;
     },
@@ -1005,6 +1071,10 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     openPaperFile: async (relativePath) => {
       const cleanRel = relativePath.replace(/\\/g, '/').trim();
       if (!cleanRel) return '';
+      if (get().paperFiles.some((file) => file.relativePath === cleanRel && file.role === 'unreadable')) {
+        set({ errorMessage: `无法打开 ${cleanRel}，请检查 UTF-8 编码、读取权限和 4 MB 大小限制。` });
+        return '';
+      }
       set({ activePaperFilePath: cleanRel });
 
       const cached = get().paperFileContents[cleanRel];
@@ -1025,11 +1095,13 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           // Typing may have started before the disk read completed.
           const currentContent = get().paperFileContents[cleanRel];
           if (typeof currentContent === 'string') return currentContent;
+          if (get().importedPaper) importedDiskText.set(cleanRel, content);
           set((s) => ({
             paperFileContents: { ...s.paperFileContents, [cleanRel]: content },
           }));
           return content;
-        } catch {
+        } catch (error) {
+          if (workspaceVersion === paperWorkspaceVersion) set({ errorMessage: String(error) });
           return '';
         }
       }
@@ -1092,17 +1164,22 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       if (workspaceVersion !== paperWorkspaceVersion) return false;
       const content = get().paperFileContents[targetRel];
       if (typeof content !== 'string') return false;
+      if (get().importedPaper && importedDiskText.get(targetRel) === content && !get().paperDirtyFiles[targetRel]) return true;
+      const expectedContent = importedDiskText.get(targetRel);
 
       const runSave = (async (): Promise<boolean> => {
         try {
           if (projectDir && isTauriRuntime()) {
             const { invoke } = await import('@tauri-apps/api/core');
+            if (workspaceVersion !== paperWorkspaceVersion) return false;
             const written = await invoke<boolean | void>('project_write_text_file', {
               projectDir,
               relativePath: targetRel,
               content,
+              ...(expectedContent !== undefined && { expectedContent }),
             });
             if (written === false) throw new Error(`保存失败：${targetRel}`);
+            if (workspaceVersion === paperWorkspaceVersion && get().importedPaper) importedDiskText.set(targetRel, content);
           } else if (projectDir) {
             const vfs = readVirtualProject(projectDir);
             vfs.paperFiles = { ...(vfs.paperFiles || {}), [targetRel]: content };
@@ -1113,14 +1190,29 @@ export const useProjectStore = create<ProjectState>((set, get) => {
             workspaceVersion === paperWorkspaceVersion &&
             get().paperFileContents[targetRel] === content
           ) {
-            set((s) => ({
-              paperDirtyFiles: { ...s.paperDirtyFiles, [targetRel]: false },
-            }));
+            set((s) => {
+              const { [targetRel]: previousError, ...paperSaveErrors } = s.paperSaveErrors;
+              return {
+                paperDirtyFiles: { ...s.paperDirtyFiles, [targetRel]: false },
+                paperSaveErrors,
+                errorMessage: previousError === s.errorMessage ? null : s.errorMessage,
+                ...(s.importedPaper && isPaperCanvas(targetRel) && s.paperFiles.some((file) =>
+                  file.relativePath === targetRel && file.role === 'figure') && {
+                  paperFiles: s.paperFiles.map((file) => file.relativePath === targetRel
+                    ? { ...file, modifiedAt: Date.now(), sizeBytes: new Blob([content]).size } : file),
+                }),
+                ...(s.activeCanvasFileName === targetRel && { saveStatus: 'saved' as const, lastSavedAt: Date.now() }),
+              };
+            });
           }
           return true;
         } catch (err) {
           if (workspaceVersion === paperWorkspaceVersion) {
-            set({ errorMessage: String(err) });
+            set((s) => ({
+              errorMessage: String(err),
+              paperSaveErrors: { ...s.paperSaveErrors, [targetRel]: String(err) },
+              ...(s.activeCanvasFileName === targetRel && { saveStatus: 'error' as const }),
+            }));
           }
           return false;
         }
@@ -1164,6 +1256,13 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     ensureAgentikzMacrosSty: async () => {
       const styContent = generateAgentikzMacrosSty();
       const styPath = 'styles/agentikz-macros.sty';
+      if (get().importedPaper && get().paperFiles.some((file) => file.relativePath === styPath)) {
+        // An existing manuscript may customize these styles. Never regenerate over it.
+        if (get().paperDirtyFiles[styPath] && !await get().savePaperFileNow(styPath)) {
+          throw new Error('原有宏包尚未保存，已停止插图。');
+        }
+        return;
+      }
       if (
         get().paperFileContents[styPath] === styContent &&
         !get().paperDirtyFiles[styPath]
@@ -1192,8 +1291,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         const path = normalizeFigurePath(opts.relativePath || opts.figureRelPath || '');
         const normalized = { ...opts, relativePath: path, label: opts.label || defaultFigureLabel(path) };
         buildFigureLaTeXSnippet(normalized); // Validate before any writes.
-        const texFiles = origin.paperFiles.filter((file) =>
-          /\.tex$/i.test(file.relativePath) && isPaperFilePath(file.relativePath) && !file.relativePath.startsWith('agentikzfile/'));
+        const texFiles = origin.paperFiles.filter((file) => isManuscriptTarget(file) && isPaperFilePath(file.relativePath));
         if (!isPaperFilePath(targetFile) || !texFiles.some((file) => file.relativePath === targetFile)) {
           throw new Error('目标章节不存在；请先新建论文或选择当前项目中的 .tex 文件。');
         }
@@ -1204,7 +1302,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           return /\\documentclass\b/.test(code) && /\\begin\s*\{document\}/.test(code);
         });
         const entry = candidates.find((file) => file.category === 'main')
-          || candidates.find((file) => file.relativePath === 'main.tex') || candidates[0];
+          || (!origin.importedPaper && (candidates.find((file) => file.relativePath === 'main.tex') || candidates[0]));
         if (!entry) throw new Error('未找到完整论文主文件；不会用整篇模板替换空章节。');
         ensureFigurePackages(get().paperFileContents[entry.relativePath], opts.mode);
 
@@ -1222,7 +1320,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
             throw new Error('浏览器项目中缺少这张图片的数据，请重新导入。');
           }
         } else {
-          const currentPath = origin.activeCanvasFileName ? canvasFigurePath(origin.activeCanvasFileName) : '';
+          const currentPath = origin.activeCanvasFileName ? drawingPath(origin.activeCanvasFileName) : '';
           const fromCurrent = path === currentPath;
           let source: string;
           if (fromCurrent) {
@@ -1230,7 +1328,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           } else if (origin.paperFiles.some((file) => file.relativePath === path)) {
             source = await get().readPaperFile(path);
           } else {
-            const canvas = origin.canvases.find((item) => canvasFigurePath(item.fileName) === path);
+            const canvas = origin.canvases.find((item) => drawingPath(item.fileName) === path);
             if (!canvas) throw new Error('所选图源不存在，请保存画布或刷新项目文件。');
             if (isTauriRuntime()) {
               const { invoke } = await import('@tauri-apps/api/core');
@@ -1272,13 +1370,20 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         const live = get();
         const currentTex = live.paperFileContents[targetFile];
         const mainTex = live.paperFileContents[entry.relativePath];
-        const existing = opts.allowDuplicate ? undefined : findExistingFigure(currentTex, path, opts.mode);
+        const knownLink = !opts.allowDuplicate && origin.importedPaper && opts.mode === 'external_graphic'
+          ? buildFigureIndex(live.paperFiles, live.assets, live.paperFileContents, entry.relativePath).links.find((link) =>
+              !link.mention && link.path === targetFile && link.output === path)
+          : undefined;
+        const existing = opts.allowDuplicate ? undefined : knownLink
+          ? { offset: knownLink.from, label: knownLink.label, snippet: knownLink.command }
+          : findExistingFigure(currentTex, path, opts.mode);
         const label = existing ? existing.label || normalized.label
           : uniqueFigureLabel(normalized.label, texFiles.map((file) => live.paperFileContents[file.relativePath]));
         const snippet = existing?.snippet || buildFigureLaTeXSnippet({ ...normalized, label });
         const cursor = opts.insertAtCursor !== false && origin.activePaperFilePath === targetFile &&
           live.activePaperFilePath === targetFile ? live.lastPaperCursorOffset : null;
-        const inserted = existing ? { text: currentTex, offset: existing.offset } : insertFigureAtSafePosition(currentTex, snippet, cursor);
+        const inserted = existing ? { text: currentTex, offset: existing.offset } : insertFigureAtSafePosition(currentTex, snippet,
+          cursor == null ? null : sourceOffset(currentTex, cursor));
         const changes: PaperFileChange[] = [];
         if (entry.relativePath === targetFile) {
           const after = ensureFigurePackages(inserted.text, opts.mode);
@@ -1299,9 +1404,11 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         if (get().paperFileContents[targetFile] !== expectedTarget) throw new Error('保存期间章节又有编辑，请检查插入结果后重试。');
         await get().refreshPaperFiles();
         checkProject();
-        const offset = existing
-          ? findExistingFigure(get().paperFileContents[targetFile], path, opts.mode)?.offset ?? inserted.offset
-          : get().paperFileContents[targetFile].indexOf(snippet);
+        const after = get().paperFileContents[targetFile];
+        // Adding a package may have moved the reference further down the main file.
+        const rawOffset = existing ? (findExistingFigure(after, path, opts.mode)?.offset ?? inserted.offset) : after.indexOf(snippet);
+        const offset = knownLink ? knownLink.from + editorLength(after) - editorLength(currentTex)
+          : editorLength(after.slice(0, Math.max(0, rawOffset)));
         const notice = existing ? `配图已在 ${targetFile}，未重复插入` : `已将配图插入至 ${targetFile}`;
         set({
           activePaperFilePath: targetFile, lastExportedNotice: notice, errorMessage: null,
@@ -1325,8 +1432,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       const ws = useWorkspaceStore.getState();
       const s = get();
       const version = paperWorkspaceVersion;
-      const texFiles = s.paperFiles.filter((file) => /\.tex$/i.test(file.relativePath) &&
-        !file.relativePath.startsWith('agentikzfile/'));
+      const texFiles = s.paperFiles.filter(isManuscriptTarget);
       if (!s.projectDir || !texFiles.length) {
         const error = '请先打开或新建论文项目，再插入当前配图。';
         set({ figureInsertionError: error });
@@ -1338,7 +1444,11 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         return { ok: false, snippet: '', targetFile: s.activePaperFilePath, error };
       }
       let path: string;
-      try { path = canvasFigurePath(s.activeCanvasFileName); }
+      const external = /\.tex$/i.test(s.activeCanvasFileName);
+      try {
+        path = external ? pairedGraphics(s.activeCanvasFileName, s.assets)[0]?.relativePath : drawingPath(s.activeCanvasFileName);
+        if (!path) throw new Error('请先为此图源生成同名 PDF，或通过插图设置选择图片。');
+      }
       catch (error) {
         const message = String(error instanceof Error ? error.message : error);
         set({ figureInsertionError: message });
@@ -1360,7 +1470,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       const columnSpan = defaultFigureSpan(entry, ws.canvasWidthCm);
 
       const res = await get().insertFigureIntoPaper({
-        mode: 'tikz_package',
+        mode: external ? 'external_graphic' : 'tikz_package',
         figureRelPath: path,
         caption,
         label,
@@ -1403,6 +1513,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     switchCanvasFile: async (fileName) => {
       const { projectDir, activeCanvasFileName, saveStatus } = get();
       if (fileName === activeCanvasFileName) return;
+      const version = paperWorkspaceVersion;
 
       // Flush pending changes on current canvas before switching
       if (
@@ -1412,7 +1523,26 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           saveStatus === 'saving')
       ) {
         const ok = await get().saveActiveCanvasNow();
-        if (!ok) return;
+        if (!ok || version !== paperWorkspaceVersion) return;
+      }
+
+      if (isPaperCanvas(fileName)) {
+        if (!get().canvases.some((canvas) => canvas.fileName === fileName)) return;
+        try {
+          const tikzCode = await get().readPaperFile(fileName);
+          if (version !== paperWorkspaceVersion || get().activeCanvasFileName !== activeCanvasFileName) return;
+          const summary = get().canvases.find((canvas) => canvas.fileName === fileName);
+          if (!summary) return;
+          loadDrawing(tikzCode);
+          set({
+            activeCanvasFileName: fileName, activeCanvasName: summary.name,
+            saveStatus: get().paperDirtyFiles[fileName] ? 'dirty' : 'saved',
+            lastSavedAt: summary.updatedAt, errorMessage: null,
+          });
+        } catch (error) {
+          if (version === paperWorkspaceVersion) set({ errorMessage: String(error) });
+        }
+        return;
       }
 
       if (!projectDir) {
@@ -1461,22 +1591,9 @@ export const useProjectStore = create<ProjectState>((set, get) => {
             projectDir: currentProjectDir,
             fileName,
           });
+          if (version !== paperWorkspaceVersion || get().activeCanvasFileName !== activeCanvasFileName) return;
           const parsed = JSON.parse(raw) as CanvasFileDocument;
-          isApplyingCanvasSwitch = true;
-          try {
-            useWorkspaceStore.getState().applyCanvasDocumentState({
-              tikzCode: parsed.tikzCode,
-              activeThemeId: parsed.activeThemeId,
-              zoom: parsed.zoom,
-              pan: parsed.pan,
-              showGrid: parsed.showGrid,
-              snapToGrid: parsed.snapToGrid,
-              canvasWidthCm: parsed.canvasWidthCm,
-              canvasHeightCm: parsed.canvasHeightCm,
-            });
-          } finally {
-            isApplyingCanvasSwitch = false;
-          }
+          loadDrawing(parsed);
           savedEditVersion = editVersion;
           set({
             activeCanvasFileName: fileName,
@@ -1556,7 +1673,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         name.trim() || `Fig ${currentCanvases.length + 1} - New Canvas`;
       let candidateFile = slugifyCanvasFileName(displayName);
       let counter = 2;
-      while (currentCanvases.some((c) => c.fileName === candidateFile)) {
+      while (canvasNameTaken(candidateFile, currentCanvases, get().paperFiles)) {
         const stem = candidateFile.replace(/\.canvas\.json$/i, '');
         candidateFile = `${stem}-${counter}.canvas.json`;
         counter++;
@@ -1627,7 +1744,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       const copyName = `${prevName} (Copy)`;
       let candidateFile = slugifyCanvasFileName(copyName);
       let counter = 2;
-      while (canvases.some((c) => c.fileName === candidateFile)) {
+      while (canvasNameTaken(candidateFile, canvases, get().paperFiles)) {
         const stem = candidateFile.replace(/\.canvas\.json$/i, '');
         candidateFile = `${stem}-${counter}.canvas.json`;
         counter++;
@@ -1649,6 +1766,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     },
 
     renameCanvasFile: async (oldFileName, newDisplayName) => {
+      if (isPaperCanvas(oldFileName)) return false;
       const trimmed = newDisplayName.trim();
       if (!trimmed) return false;
       const { projectDir, canvases, activeCanvasFileName, autoSyncTikz } =
@@ -1657,7 +1775,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       let newFileName = slugifyCanvasFileName(trimmed);
       if (
         newFileName !== oldFileName &&
-        canvases.some((c) => c.fileName === newFileName)
+        canvasNameTaken(newFileName, canvases, get().paperFiles)
       ) {
         newFileName = `${newFileName.replace(/\.canvas\.json$/i, '')}-${Date.now().toString().slice(-3)}.canvas.json`;
       }
@@ -1783,6 +1901,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     },
 
     deleteCanvasFile: async (fileName) => {
+      if (isPaperCanvas(fileName)) return false;
       const { projectDir, canvases, activeCanvasFileName } = get();
       if (canvases.length <= 1) {
         return false; // Always keep at least one canvas in the project
@@ -1840,6 +1959,10 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     },
 
     saveActiveCanvasNow: async () => {
+      const active = get().activeCanvasFileName;
+      if (isPaperCanvas(active)) {
+        return !get().paperDirtyFiles[active] || get().savePaperFileNow(active);
+      }
       if (autoSaveTimer) {
         clearTimeout(autoSaveTimer);
         autoSaveTimer = null;
@@ -2121,7 +2244,14 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           for (const asset of get().assets) {
             if (!initialAssets.includes(asset)) merged.set(asset.relativePath, asset);
           }
-          set({ assets: [...merged.values()], isScanningAssets: false });
+          const urls = { ...get().assetDataUrls };
+          for (const asset of initialAssets) {
+            const updated = merged.get(asset.relativePath);
+            if (!updated || updated.modifiedAt !== asset.modifiedAt || updated.sizeBytes !== asset.sizeBytes) {
+              delete urls[asset.relativePath];
+            }
+          }
+          set({ assets: [...merged.values()], assetDataUrls: urls, isScanningAssets: false });
         } catch (err) {
           if (paperWorkspaceVersion === version && scan === assetScanSequence) {
             set({ isScanningAssets: false, errorMessage: String(err) });
@@ -2447,8 +2577,9 @@ export const useProjectStore = create<ProjectState>((set, get) => {
 
 // Paper caches and delayed work belong to a workspace, never just a relative path.
 useProjectStore.subscribe((state, prev) => {
-  if (state.projectDir === prev.projectDir) return;
+  if (state.projectDir === prev.projectDir && state.importedPaper === prev.importedPaper) return;
   paperWorkspaceVersion += 1;
+  importedDiskText.clear();
   if (autoSaveTimer) {
     clearTimeout(autoSaveTimer);
     autoSaveTimer = null;
@@ -2461,6 +2592,7 @@ useProjectStore.subscribe((state, prev) => {
     paperFiles: [],
     paperFileContents: {},
     paperDirtyFiles: {},
+    paperSaveErrors: {},
     activePaperFilePath: 'main.tex',
     lastPaperCursorOffset: null,
     isInsertFigureModalOpen: false,
@@ -2473,9 +2605,28 @@ useProjectStore.subscribe((state, prev) => {
   });
 });
 
+// Imported figure sources have one buffer and one debounced writer. Paper
+// edits (including reviewed patches) must also update the active drawing.
+useProjectStore.subscribe((state, prev) => {
+  const path = state.activeCanvasFileName;
+  if (path !== prev.activeCanvasFileName || !isPaperCanvas(path) || state.projectDir !== prev.projectDir) return;
+  const text = state.paperFileContents[path];
+  if (typeof text !== 'string' || prev.paperFileContents[path] === text) return;
+  const workspace = useWorkspaceStore.getState();
+  if (text !== workspace.tikzCode) workspace.setTikzCode(text, true);
+  if (state.paperDirtyFiles[path]) useProjectStore.setState({ saveStatus: 'dirty' });
+});
+
 // Subscribe to workspace code/theme/size changes so edits automatically mark the active canvas file dirty and auto-save
 useWorkspaceStore.subscribe((state, prev) => {
   if (isApplyingCanvasSwitch) return;
+  const project = useProjectStore.getState();
+  if (isPaperCanvas(project.activeCanvasFileName)) {
+    if (state.tikzCode !== prev.tikzCode) {
+      project.updatePaperFileContent(project.activeCanvasFileName, state.tikzCode);
+    }
+    return;
+  }
   if (
     state.tikzCode !== prev.tikzCode ||
     state.activeThemeId !== prev.activeThemeId ||

@@ -69,6 +69,8 @@ Manage manuscript files (`main.tex`, `sections/*.tex`), multi-canvas figures (`f
 ![Nature Multi-Panel PGFPlots Dashboard & Interactive Data Series Inspector](docs/screenshots/nature-pgfplots-dashboard.png)
 
 ### 4. Dedicated Paper Workspace: Files, Outline, Source & PDF
+**Already writing a paper?** In the desktop app, press `Ctrl/⌘ + O` → **导入已有论文** (Import existing paper). Select the manuscript folder, review the main `.tex` and journal guidance, then open in place. No `main.tex` rename or template conversion is required. The Figures tab groups TikZ sources with sibling graphics. Scanning is read-only; subsequent edits auto-save to the original files. See the [import guide (Chinese)](docs/existing-paper.zh-CN.md).
+
 Writing and drawing have separate workspaces. The paper workspace includes a file tree, section outline, CodeMirror editor, and resizable PDF preview. Creating papers, opening chapters, or inserting figures never opens the drawing canvas automatically. New papers can use a blank manuscript or original IEEEtran, NeurIPS, ICML, ICLR, CVPR/ICCV and ACL/EMNLP author kits. Additional templates can be imported from folders, archives, URLs or Git repositories. PDF compilation requires the desktop app, which ships its own TeX engine; browser mode does not simulate compilation.
 
 The divider includes source → PDF and PDF → source SyncTeX controls; `Ctrl/⌘ + click` on the PDF also returns to the corresponding source line. Desktop builds enable `-synctex=1` and require the `synctex` binary from your TeX installation. Recompile after source edits to refresh the map.
@@ -122,7 +124,7 @@ flowchart TB
 - **Infinite Canvas**: The editing area has no fixed paper boundary. New content opens centered at its original scale; later edits preserve the camera. Drag empty space, hold Space or use the middle mouse button to pan, and scroll to zoom around the cursor. Fit frames the drawing without moving elements, rewriting source coordinates or changing undo history.
 - **Editing and Exact Rendering**: The interactive canvas supports nodes, edges, charts, coordinate paths, labels and bounded macro groups. Arbitrary TeX programs still require source editing, with unsupported source preserved. Exact TeX preview stays beside the editor. Desktop SVG/PNG exports use the same real TeX SVG and never silently substitute an approximation after compilation or missing-glyph failures. Full documents containing CJK text receive bundled fonts in the compilation copy only when CJK fonts were not already configured; drawing commands remain unchanged.
 - **Official ACP v1 Transport**: Located in `src-tauri/src/acp/mod.rs`, the desktop backend launches locally installed ACP adapters over `stdio` with bounded initialization (`20s`), session creation (`20s`), prompt execution (`180s`), and transport shutdown timeouts.
-- **Release Scope**: **v0.10.0** adds hand-drawn sketch references and annotations to Agent chat. See [v0.10.0 release notes](docs/releases/v0.10.0.md).
+- **Release Scope**: **v0.11.0** opens existing manuscripts in place, links figure references to their TikZ sources, and adds quick search and focus mode. See the [v0.11.0 release notes](docs/releases/v0.11.0.md).
 
 ## Paper Templates & Themes
 

@@ -16,8 +16,10 @@ static NEXT_BUILD_ID: AtomicU64 = AtomicU64::new(0);
 /// Build files are kept out of the paper sources.
 const BUILD_DIR: &str = ".agentikz/build";
 /// Left next to the sources by this app (SyncTeX map) or by earlier TeX Live builds.
-const ROOT_ARTIFACT_EXTENSIONS: [&str; 16] = [
-    "aux", "log", "out", "toc", "lof", "lot", "bbl", "blg", "fls", "fdb_latexmk", "synctex.gz",
+// A journal source bundle may supply a .bbl instead of a .bib. Treat it as
+// an input, both for cleanup and for incremental compilation.
+const ROOT_ARTIFACT_EXTENSIONS: [&str; 15] = [
+    "aux", "log", "out", "toc", "lof", "lot", "blg", "fls", "fdb_latexmk", "synctex.gz",
     "synctex", "xdv", "nav", "snm", "bcf",
 ];
 
@@ -257,19 +259,30 @@ async fn compile_preview_in(
 /// Builds `entry` inside `dir` once and reports why it failed, if it did.
 /// Used to tell whether an imported template works with the bundled engine.
 pub(crate) async fn trial_compile(dir: &Path, entry: &str) -> Result<(), String> {
-    const SECONDS: u64 = 300;
     let out = dir.join(BUILD_DIR);
     fs::create_dir_all(&out).map_err(|e| format!("无法创建编译目录: {e}"))?;
+    compile_entry_to(dir, entry, &out).await
+}
+
+/// Resolve relative graphics and input files from the original TeX directory,
+/// but keep all compiler output out of the source tree.
+pub(crate) async fn compile_entry_to(dir: &Path, entry: &str, out: &Path) -> Result<(), String> {
+    const SECONDS: u64 = 300;
     let entry_path = dir.join(entry);
     let working_dir = entry_path.parent().unwrap_or(dir);
     let mut cmd = engine::tectonic_command(&project_search_dirs(dir.to_str())).await?;
-    cmd.arg(entry_path.file_name().ok_or("模板主文件路径无效")?)
+    cmd.arg(entry_path.file_name().ok_or("TeX 主文件路径无效")?)
         .args(["--outfmt", "pdf", "--keep-logs", "--outdir"])
-        .arg(engine::plain_path(&out))
+        .arg(engine::plain_path(out))
         .current_dir(working_dir);
     let output = run_bounded_command(&mut cmd, SECONDS).await.map_err(|e| command_error(&e, SECONDS))?;
     let stem = Path::new(entry).file_stem().and_then(|s| s.to_str()).unwrap_or("main");
     if paper_compile_succeeded(output.status.success(), &out.join(format!("{stem}.pdf"))) {
+        if let Ok(log) = fs::read_to_string(out.join(format!("{stem}.log"))) {
+            if let Some(diagnostic) = missing_glyph_diagnostic(&log) {
+                return Err(diagnostic);
+            }
+        }
         return Ok(());
     }
     let console = engine_output(&output);
@@ -607,11 +620,11 @@ mod tests {
     fn cleaning_removes_build_files_but_keeps_sources_and_the_pdf() {
         let root = temp_project("clean");
         fs::create_dir_all(root.join(BUILD_DIR)).unwrap();
-        for file in ["main.tex", "main.pdf", "main.aux", "main.synctex.gz", "other.aux", ".agentikz/build/main.log"] {
+        for file in ["main.tex", "main.pdf", "main.bbl", "main.aux", "main.synctex.gz", "other.aux", ".agentikz/build/main.log"] {
             fs::write(root.join(file), "x").unwrap();
         }
         assert_eq!(clean_artifacts(&root, "main"), 3);
-        for kept in ["main.tex", "main.pdf", "other.aux"] {
+        for kept in ["main.tex", "main.pdf", "main.bbl", "other.aux"] {
             assert!(root.join(kept).is_file(), "{kept} must be kept");
         }
         assert!(!root.join("main.aux").exists() && !root.join(BUILD_DIR).exists());
@@ -629,8 +642,11 @@ mod tests {
         fs::write(root.join("main.synctex.gz"), "map").unwrap();
         fs::write(root.join(".agentikz/build/main.log"), "log").unwrap();
         assert_eq!(source_fingerprint(&root, "main", "xelatex"), before);
+        fs::write(root.join("main.bbl"), "references").unwrap();
+        let with_bbl = source_fingerprint(&root, "main", "xelatex");
+        assert_ne!(with_bbl, before);
         fs::write(root.join("refs.bib"), "@book{}").unwrap();
-        assert_ne!(source_fingerprint(&root, "main", "xelatex"), before);
+        assert_ne!(source_fingerprint(&root, "main", "xelatex"), with_bbl);
         fs::remove_dir_all(root).unwrap();
     }
 

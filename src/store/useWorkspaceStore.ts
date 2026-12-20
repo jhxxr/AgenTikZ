@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { libraryPosition } from '../core/canvas/viewport';
 import {
   EdgeLineStyle,
   EdgeRouteType,
@@ -263,7 +264,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   texCompilerStatus: null,
   undoStack: [],
   redoStack: [],
-  isAgentPanelCollapsed: false,
+  isAgentPanelCollapsed: (() => {
+    try {
+      const stored = window.localStorage.getItem('agentikz.assistantCollapsed');
+      return stored === null ? window.innerWidth < 1280 : stored === 'true';
+    } catch { return false; }
+  })(),
   isLeftSidebarCollapsed: false,
   isInspectorDrawerOpen: false,
 
@@ -806,9 +812,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const prim = PRIMITIVE_LIBRARY.find((p) => p.id === primitiveId);
     if (!prim) return;
 
-    const count = parsedDoc.nodes.length + parsedDoc.charts.length + 1;
-    const defaultX = x !== undefined ? x : 5.2;
-    const defaultY = y !== undefined ? y : 4.5;
+    const suffixes = new Set(parsedDoc.elements.map((item) => /_(\d+)$/.exec(item.id)?.[1]));
+    let count = parsedDoc.nodes.length + parsedDoc.charts.length + 1;
+    while (suffixes.has(String(count))) count++;
+    const viewport = x === undefined && y === undefined && typeof document !== 'undefined'
+      ? document.getElementById('agentikz-canvas-svg')?.getBoundingClientRect() : undefined;
+    const slot = viewport?.width && viewport.height ? libraryPosition(parsedDoc, get(), viewport, primitiveId) : undefined;
+    const defaultX = x ?? slot?.x ?? 5.2;
+    const defaultY = y ?? slot?.y ?? 4.5;
     let snippet = prim.generateSnippet(count, defaultX, defaultY);
     if (parsedDoc.coordinateScene) {
       // Tool placement is already in physical cm; do not reinterpret it using

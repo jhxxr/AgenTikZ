@@ -233,7 +233,7 @@ const MessageItem: React.FC<ItemProps> = React.memo(({ message, agentName, live,
 MessageItem.displayName = 'MessageItem';
 
 const EmptyState: React.FC<Pick<Props, 'suggestions' | 'greeting' | 'onPickSuggestion'>> = ({ suggestions, greeting, onPickSuggestion }) => (
-  <div className="flex min-h-full flex-col justify-center px-1 py-6">
+  <div className="studio-assistant-intro flex min-h-full flex-col justify-center px-1 py-6">
     <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white">
       <Sparkles className="h-4.5 w-4.5" />
     </div>
@@ -251,7 +251,7 @@ const EmptyState: React.FC<Pick<Props, 'suggestions' | 'greeting' | 'onPickSugge
         </button>
       ))}
     </div>
-    <p className="mt-4 text-[11.5px] leading-relaxed text-slate-400">所有修改都会先生成提案，由你审核后才会写入画布或论文。</p>
+    <p className="mt-4 text-[11.5px] leading-relaxed text-slate-500">点击示例填入输入框，确认内容后再发送。</p>
   </div>
 );
 

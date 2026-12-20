@@ -11,8 +11,9 @@ const ACTIONS: Array<{ id: CompileMenuAction; label: string; hint: string; icon:
 ];
 
 /** The arrow half of a compile split button: engine choice plus rebuild and clean actions. */
-export function CompileMenu({ disabled, onAction, buttonClassName }: {
+export function CompileMenu({ disabled, onAction, buttonClassName, figure }: {
   disabled?: boolean;
+  figure?: boolean;
   onAction: (action: CompileMenuAction) => void;
   buttonClassName: string;
 }) {
@@ -20,6 +21,10 @@ export function CompileMenu({ disabled, onAction, buttonClassName }: {
   const rootRef = useRef<HTMLDivElement>(null);
   const texEngine = useSettingsStore((s) => s.texEngine);
   const updateSettings = useSettingsStore((s) => s.updateSettings);
+  const actions: typeof ACTIONS = figure ? [
+    { id: 'force', label: '重新编译配图', hint: '刷新当前配图的 TeX 对照', icon: RefreshCw },
+    { id: 'clean_only', label: '清空配图预览', hint: '关闭对照，不影响论文的编译文件', icon: Eraser },
+  ] : ACTIONS;
 
   useEffect(() => {
     if (!open) return;
@@ -59,7 +64,7 @@ export function CompileMenu({ disabled, onAction, buttonClassName }: {
             </button>
           ))}
           <div className="my-1.5 border-t border-slate-100" />
-          {ACTIONS.map(({ id, label, hint, icon: Icon }) => (
+          {actions.map(({ id, label, hint, icon: Icon }) => (
             <button key={id} type="button" role="menuitem" disabled={disabled}
               onClick={() => { setOpen(false); onAction(id); }}
               className="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent cursor-pointer">

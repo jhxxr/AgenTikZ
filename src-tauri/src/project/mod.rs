@@ -4,6 +4,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
 
+pub mod paper_import;
+
 pub const AGENTIKZ_FOLDER_NAME: &str = "agentikzfile";
 pub const AGENTIKZ_EXPORT_FOLDER: &str = "export";
 pub const PROJECT_META_FILE: &str = "project.json";
@@ -51,6 +53,7 @@ pub struct ProjectWorkspaceInfo {
     pub meta: ProjectMetaFile,
     pub canvases: Vec<CanvasFileSummary>,
     pub assets: Vec<ProjectAssetItem>,
+    pub imported_paper: Option<paper_import::PaperScan>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -578,7 +581,10 @@ pub async fn project_pick_directory(
 /// Opens a project folder, ensures `<project_dir>/agentikzfile/` and `export/` exist,
 /// and returns all saved canvas files and same-directory image assets.
 #[tauri::command]
-pub async fn project_open_workspace(project_dir: String) -> Result<ProjectWorkspaceInfo, String> {
+pub async fn project_open_workspace(
+    project_dir: String,
+    paper_import: Option<paper_import::PaperChoice>,
+) -> Result<ProjectWorkspaceInfo, String> {
     let trimmed = project_dir.trim();
     if trimmed.is_empty() {
         return Err("项目文件夹路径不能为空".into());
@@ -592,12 +598,7 @@ pub async fn project_open_workspace(project_dir: String) -> Result<ProjectWorksp
     }
 
     let canonical_root = fs::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
-    // Strip Windows verbatim prefix `\\?\` for clean display
-    let clean_root_str = canonical_root
-        .to_string_lossy()
-        .strip_prefix(r"\\?\")
-        .unwrap_or(&canonical_root.to_string_lossy())
-        .to_string();
+    let clean_root_str = crate::tex::engine::plain_path(&canonical_root);
     let clean_root = PathBuf::from(&clean_root_str);
 
     let project_name = clean_root
@@ -609,12 +610,16 @@ pub async fn project_open_workspace(project_dir: String) -> Result<ProjectWorksp
     let storage_dir = clean_root.join(AGENTIKZ_FOLDER_NAME);
     let export_dir = storage_dir.join(AGENTIKZ_EXPORT_FOLDER);
 
+    let mut imported_paper = paper_import::open(&clean_root, paper_import)?;
     fs::create_dir_all(&export_dir)
         .map_err(|e| format!("无法创建 {} 专属目录: {}", AGENTIKZ_FOLDER_NAME, e))?;
 
     let meta = read_or_init_project_meta(&storage_dir, &project_name);
     let canvases = list_canvases_in_storage(&storage_dir);
-    let assets = scan_dedicated_project_assets(&clean_root);
+    let assets = match &mut imported_paper {
+        Some(paper) => std::mem::take(&mut paper.assets),
+        None => scan_dedicated_project_assets(&clean_root),
+    };
 
     Ok(ProjectWorkspaceInfo {
         project_dir: clean_root_str,
@@ -624,6 +629,7 @@ pub async fn project_open_workspace(project_dir: String) -> Result<ProjectWorksp
         meta,
         canvases,
         assets,
+        imported_paper,
     })
 }
 
@@ -837,6 +843,9 @@ pub async fn project_scan_assets(project_dir: String) -> Result<Vec<ProjectAsset
     let root_path = PathBuf::from(project_dir.trim());
     if !root_path.is_dir() {
         return Err("项目文件夹不存在".into());
+    }
+    if let Some(paper) = paper_import::open(&root_path, None)? {
+        return Ok(paper.assets);
     }
     Ok(scan_dedicated_project_assets(&root_path))
 }
@@ -1086,6 +1095,10 @@ pub struct PaperFileItem {
     pub category: String,
     pub size_bytes: u64,
     pub modified_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_class: Option<String>,
 }
 
 /// Written when a paper is created from a template whose main file or
@@ -1097,6 +1110,9 @@ pub(crate) struct PaperMarker {
     pub main_file: String,
     /// Top-level folders of the template that hold paper sources.
     pub paper_dirs: Vec<String>,
+    /// Present only after explicit, in-place import of an existing manuscript.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import_journal: Option<String>,
 }
 
 const PAPER_MARKER_FILE: &str = "paper.json";
@@ -1217,6 +1233,8 @@ fn scan_paper_files_in_dir(
             category: classify_paper_file(&rel_str),
             size_bytes,
             modified_at,
+            role: None,
+            document_class: None,
         });
     }
 }
@@ -1270,6 +1288,7 @@ fn scan_dedicated_paper_files(root: &Path) -> Vec<PaperFileItem> {
                             relative_path: main_file.clone(),
                             file_name: full.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                             category: "main".into(), size_bytes: metadata.len(),
+                            role: None, document_class: None,
                             modified_at: metadata.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                                 .map(|time| time.as_millis() as u64).unwrap_or(0),
                         });
@@ -1334,6 +1353,9 @@ pub async fn project_list_paper_files(project_dir: String) -> Result<Vec<PaperFi
     if !root.is_dir() {
         return Ok(Vec::new());
     }
+    if let Some(paper) = paper_import::open(&root, None)? {
+        return Ok(paper.files);
+    }
     Ok(list_paper_files(&root))
 }
 
@@ -1381,12 +1403,18 @@ pub async fn project_write_text_file(
     project_dir: String,
     relative_path: String,
     content: String,
+    expected_content: Option<String>,
 ) -> Result<bool, String> {
     let root = PathBuf::from(project_dir.trim());
     if !root.is_dir() {
         return Err("项目目录不存在".into());
     }
     let full_path = checked_project_output(&project_dir, &relative_path)?;
+    if let Some(expected) = expected_content {
+        if !fs::read_to_string(&full_path).is_ok_and(|actual| actual == expected) {
+            return Err(format!("磁盘上的 {relative_path} 已更改或移走。已保留编辑内容，未覆盖原文件。请先复制你的改动并核对磁盘版本。"));
+        }
+    }
     fs::write(&full_path, content.as_bytes())
         .map_err(|e| format!("写入文件失败: {}", e))?;
     Ok(true)

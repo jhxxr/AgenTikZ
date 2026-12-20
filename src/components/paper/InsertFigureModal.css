@@ -91,6 +91,20 @@
 .ifm-source-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ifm-source-row > select { flex: 1; min-width: 0; }
 .ifm-source-row > button { flex-shrink: 0; }
+.ifm-linked {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  background: #eff6ff;
+  color: #334e79;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+.ifm-linked button { margin-left: auto; flex-shrink: 0; color: #1f56ca; font-weight: 500; }
+.ifm-linked button:hover { text-decoration: underline; }
 .ifm-modal button:disabled { opacity: .45; cursor: default; }
 .ifm-modal :focus-visible { outline: 2px solid #6366f1; outline-offset: 2px; }
 

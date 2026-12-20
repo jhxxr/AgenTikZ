@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "agentikz"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agent-client-protocol",
  "agentikz-mcp",
@@ -76,6 +76,7 @@ dependencies = [
  "flate2",
  "hayro-svg",
  "keyring",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
@@ -89,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "agentikz-mcp"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "reqwest",
  "rmcp",
